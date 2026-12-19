@@ -1,0 +1,125 @@
+from django.contrib.auth import authenticate
+from django.shortcuts import get_object_or_404
+from rest_framework import generics, status
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from .models import Doctor, Patient, PatientDoctorMapping
+from .serializers import (
+    DoctorSerializer,
+    LoginSerializer,
+    PatientDoctorMappingSerializer,
+    PatientSerializer,
+    RegisterSerializer,
+)
+
+
+class RegisterView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = RegisterSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        return Response(
+            {
+                'message': 'User registered successfully.',
+                'user': {
+                    'id': user.id,
+                    'name': user.first_name,
+                    'email': user.email,
+                },
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class LoginView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = LoginSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        email = serializer.validated_data['email'].lower()
+        password = serializer.validated_data['password']
+
+        user = authenticate(request, username=email, password=password)
+        if user is None:
+            return Response(
+                {'detail': 'Invalid email or password.'},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        refresh = RefreshToken.for_user(user)
+        return Response(
+            {
+                'refresh': str(refresh),
+                'access': str(refresh.access_token),
+                'user': {
+                    'id': user.id,
+                    'name': user.first_name,
+                    'email': user.email,
+                },
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class PatientListCreateView(generics.ListCreateAPIView):
+    serializer_class = PatientSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return Patient.objects.filter(created_by=self.request.user).order_by('-created_at')
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+
+class PatientDetailView(generics.RetrieveUpdateDestroyAPIView):
+    serializer_class = PatientSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return Patient.objects.filter(created_by=self.request.user)
+
+
+class DoctorListCreateView(generics.ListCreateAPIView):
+    queryset = Doctor.objects.all().order_by('-created_at')
+    serializer_class = DoctorSerializer
+    permission_classes = [IsAuthenticated]
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+
+class DoctorDetailView(generics.RetrieveUpdateDestroyAPIView):
+    queryset = Doctor.objects.all()
+    serializer_class = DoctorSerializer
+    permission_classes = [IsAuthenticated]
+
+
+class MappingListCreateView(generics.ListCreateAPIView):
+    queryset = PatientDoctorMapping.objects.select_related('patient', 'doctor').order_by('-assigned_at')
+    serializer_class = PatientDoctorMappingSerializer
+    permission_classes = [IsAuthenticated]
+
+    def perform_create(self, serializer):
+        serializer.save(assigned_by=self.request.user)
+
+
+class MappingByPatientOrDeleteView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        patient = get_object_or_404(Patient, pk=pk)
+        mappings = PatientDoctorMapping.objects.filter(patient=patient).select_related('doctor')
+        serializer = PatientDoctorMappingSerializer(mappings, many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def delete(self, request, pk):
+        mapping = get_object_or_404(PatientDoctorMapping, pk=pk)
+        mapping.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
